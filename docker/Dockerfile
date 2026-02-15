@@ -1,5 +1,5 @@
-FROM nvidia/cuda:9.2-cudnn7-devel-ubuntu16.04
-MAINTAINER Tabish Rashid
+FROM nvidia/cuda:12.1.0-cudnn8-devel-ubuntu22.04
+MAINTAINER Aibin Liu
 
 # CUDA includes
 ENV CUDA_PATH /usr/local/cuda
@@ -15,8 +15,8 @@ RUN apt-get update -y && apt-get install software-properties-common -y && \
 # Install curl and other dependencies
 RUN apt-get update -y && apt-get install -y curl libssl-dev openssl libopenblas-dev \
     libhdf5-dev hdf5-helpers hdf5-tools libhdf5-serial-dev libprotobuf-dev protobuf-compiler git
-RUN curl -sk https://raw.githubusercontent.com/torch/distro/master/install-deps | bash && \
-    rm -rf /var/lib/apt/lists/*
+#RUN curl -sk https://raw.githubusercontent.com/torch/distro/master/install-deps | bash && \
+#    rm -rf /var/lib/apt/lists/*
 
 # Install python3 pip3
 RUN apt-get update
@@ -29,6 +29,8 @@ RUN pip3 install numpy scipy pyyaml matplotlib
 RUN pip3 install imageio
 RUN pip3 install tensorboard-logger
 RUN pip3 install pygame
+
+RUN pip3 install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
 
 RUN mkdir /install
 WORKDIR /install

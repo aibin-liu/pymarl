@@ -4,7 +4,8 @@ from modules.mixers.vdn import VDNMixer
 from modules.mixers.qmix import QMixer
 import torch as th
 from torch.optim import RMSprop
-
+from modules.mixers.cost_mixer import CostMixer
+from modules.mixers.uah import UAH
 
 class QLearner:
     def __init__(self, mac, scheme, logger, args):
@@ -27,6 +28,14 @@ class QLearner:
             self.params += list(self.mixer.parameters())
             self.target_mixer = copy.deepcopy(self.mixer)
 
+        # Set up the cost mixer and target cost mixer
+        self.cost_mixer = CostMixer(args)
+        self.target_cost_mixer = copy.deepcopy(self.cost_mixer)
+        self.params += list(self.cost_mixer.parameters())
+        # Also the UAH
+        self.uah = UAH(args)
+        self.params += list(self.uah.parameters())
+
         self.optimiser = RMSprop(params=self.params, lr=args.lr, alpha=args.optim_alpha, eps=args.optim_eps)
 
         # a little wasteful to deepcopy (e.g. duplicates action selector), but should work for any MAC
@@ -38,11 +47,28 @@ class QLearner:
         # Get the relevant quantities
         rewards = batch["reward"][:, :-1]
         actions = batch["actions"][:, :-1]
+        w_s = self.uah(batch["state"])
         terminated = batch["terminated"][:, :-1].float()
         mask = batch["filled"][:, :-1].float()
         mask[:, 1:] = mask[:, 1:] * (1 - terminated[:, :-1])
         avail_actions = batch["avail_actions"]
 
+        # Calculate estimated costs
+        agent_costs = self.cost_mixer(batch["reward"][:, :-1], batch["state"][:, :-1])
+        target_agent_costs = self.target_cost_mixer(batch["reward"][:, 1:], batch["state"][:, 1:])
+        # Mask out unavailable actions
+        target_agent_costs[avail_actions[:, 1:] == 0] = -9999999
+        # Max over target cost-utilities
+        target_max_costs = target_agent_costs.max(dim=3)[0]
+        # Calculate UAH values
+        uah_values = self.uah(batch["state"][:, :-1])
+        target_uah_values = self.uah(batch["state"][:, 1:])
+        # Calculate TD targets for costs 
+        cost_targets = rewards + self.args.gamma * (1 - terminated) * target_max_costs
+        # Calculate TD error
+        cost_td_error = (agent_costs - cost_targets.detach())
+        # Mask out the targets that came from padded data
+        masked_cost_td_error = cost_td_error * mask
         # Calculate estimated Q-Values
         mac_out = []
         self.mac.init_hidden(batch.batch_size)
@@ -93,8 +119,8 @@ class QLearner:
         # 0-out the targets that came from padded data
         masked_td_error = td_error * mask
 
-        # Normal L2 loss, take mean over actual data
-        loss = (masked_td_error ** 2).sum() / mask.sum()
+        # Normal L2 loss, take mean over actual data, same with the cost td error
+        loss = (masked_td_error ** 2).sum() / mask.sum() + w_s * (masked_cost_td_error ** 2).sum() / mask.sum()
 
         # Optimise
         self.optimiser.zero_grad()
